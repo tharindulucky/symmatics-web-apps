@@ -1,0 +1,27 @@
+# Dependencies
+node_modules/
+
+# AWS SAM build output and local DynamoDB data
+.aws-sam/
+.dynamodb/
+
+# Local environment configuration
+env.json
+.env
+.env.*
+!.env.example
+
+# Test and runtime output
+coverage/
+*.log
+npm-debug.log*
+
+# IDE and local agent metadata
+.idea/
+.vscode/
+.agents/
+.codex/
+
+# Operating system files
+.DS_Store
+Thumbs.db

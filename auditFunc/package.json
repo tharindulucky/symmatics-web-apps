@@ -1,0 +1,27 @@
+{
+  "name": "auditfunc",
+  "version": "1.0.0",
+  "description": "Symmatics Audit CRUD Microservice",
+  "main": "src/index.js",
+  "type": "module",
+  "scripts": {
+    "test": "node --check src/index.js && node --check src/auth/authorize.js && node --check src/database/dynamodb.js && node --check src/database/entity-store.js && node --check src/entities/category.js && node --check src/entities/month.js && node --check src/entities/income.js && node --check src/entities/expense.js && node --check src/handlers/create-owned-crud.js && node --check src/handlers/category.js && node --check src/handlers/month.js && node --check src/handlers/income.js && node --check src/handlers/expense.js && node --check src/http/create-api-handler.js && node --check src/http/request.js && node --check src/http/response.js && node --check src/utils/text.js && node --check scripts/create-local-tables.js",
+    "db:local:up": "docker compose -f ../docker-compose.yml up -d dynamodb-local",
+    "db:local:init": "node scripts/create-local-tables.js",
+    "db:local:setup": "npm run db:local:up && npm run db:local:init",
+    "db:local:down": "docker compose -f ../docker-compose.yml down"
+  },
+  "dependencies": {
+    "@aws-sdk/client-dynamodb": "^3.500.0",
+    "@aws-sdk/lib-dynamodb": "^3.500.0",
+    "aws-jwt-verify": "^5.2.1"
+  },
+  "keywords": [
+    "aws",
+    "lambda",
+    "dynamodb",
+    "audit"
+  ],
+  "author": "",
+  "license": "ISC"
+}

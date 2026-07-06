@@ -1,0 +1,409 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Transform: AWS::Serverless-2016-10-31
+Description: Symmatics Decoupled Multi-Function Backend
+
+Globals:
+  HttpApi:
+    Auth:
+      Authorizers:
+        CognitoJwtAuthorizer:
+          IdentitySource: "$request.header.Authorization"
+          JwtConfiguration:
+            issuer: !Sub "https://cognito-idp.${AWS::Region}.amazonaws.com/${UserPool}"
+            audience:
+              - !Ref UserPoolClient
+
+Parameters:
+  EmailHtmlContent:
+    Type: String
+    Description: "Custom HTML template text passed from external file"
+
+Resources:
+  # =========================================================================
+  # COGNITO USER POOL
+  # =========================================================================
+  UserPool:
+    Type: AWS::Cognito::UserPool
+    DependsOn:
+      - AuthEmailFunctionInvokePermission
+    Properties:
+      UserPoolName: symmatics-global-auth-user-pool
+      AutoVerifiedAttributes:
+        - email
+      AccountRecoverySetting:
+        RecoveryMechanisms:
+          - Name: verified_email
+            Priority: 1
+      Policies:
+        PasswordPolicy:
+          MinimumLength: 6
+      EmailConfiguration:
+        EmailSendingAccount: DEVELOPER
+        SourceArn: !Sub "arn:aws:ses:${AWS::Region}:${AWS::AccountId}:identity/noreply@symmatics.com" # 🎯 Replace with your verified email
+        From: "Symmatics <noreply@symmatics.com>" # 🎯 This is what users see in their inbox
+      LambdaConfig:
+        CustomMessage: !GetAtt AuthEmailFunction.Arn
+      Schema:
+        - Name: email
+          Required: true
+          Mutable: true
+
+  UserPoolClient:
+    Type: AWS::Cognito::UserPoolClient
+    Properties:
+      ClientName: auth-func-client
+      UserPoolId: !Ref UserPool
+      GenerateSecret: false
+      ExplicitAuthFlows:
+        - ALLOW_USER_PASSWORD_AUTH
+        - ALLOW_ADMIN_USER_PASSWORD_AUTH
+        - ALLOW_REFRESH_TOKEN_AUTH
+
+  CategoryTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      TableName: symmatics-winston-categories
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+        - AttributeName: id
+          AttributeType: S
+      KeySchema:
+        - AttributeName: id
+          KeyType: HASH
+
+  MonthTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      TableName: symmatics-winston-months
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+        - AttributeName: id
+          AttributeType: S
+      KeySchema:
+        - AttributeName: id
+          KeyType: HASH
+
+  IncomeTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      TableName: symmatics-winston-incomes
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+        - AttributeName: id
+          AttributeType: S
+      KeySchema:
+        - AttributeName: id
+          KeyType: HASH
+
+  ExpenseTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      TableName: symmatics-winston-expenses
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+        - AttributeName: id
+          AttributeType: S
+      KeySchema:
+        - AttributeName: id
+          KeyType: HASH
+
+  # =========================================================================
+  # LAMBDA FUNCTIONS (DECOUPLED MICROSERVICES)
+  # =========================================================================
+
+  # 🔐 Function 1: Authentication API
+  AuthFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      CodeUri: authFunc/             # 📂 Points to authFunc folder
+      Handler: src/index.handler
+      Runtime: nodejs20.x
+      Timeout: 10
+      MemorySize: 128
+      Environment:
+        Variables:
+          COGNITO_USER_POOL_ID: !Ref UserPool
+          COGNITO_CLIENT_ID: !Ref UserPoolClient
+      Policies:
+        - Statement:
+            - Effect: Allow
+              Action:
+                - cognito-idp:SignUp
+                - cognito-idp:ConfirmSignUp
+                - cognito-idp:InitiateAuth
+                - cognito-idp:ForgotPassword
+                - cognito-idp:ConfirmForgotPassword
+                - cognito-idp:ChangePassword
+              Resource: !GetAtt UserPool.Arn
+      Events:
+        Signup:
+          Type: HttpApi
+          Properties:
+            Path: /auth/api/v1/signup
+            Method: POST
+        Signin:
+          Type: HttpApi
+          Properties:
+            Path: /auth/api/v1/signin
+            Method: POST
+        VerifyEmail:
+          Type: HttpApi
+          Properties:
+            Path: /auth/api/v1/verify-email
+            Method: POST
+        ForgotPassword:
+          Type: HttpApi
+          Properties:
+            Path: /auth/api/v1/forgot-password
+            Method: POST
+        ResetPassword:
+          Type: HttpApi
+          Properties:
+            Path: /auth/api/v1/reset-password
+            Method: POST
+        ChangePassword:
+          Type: HttpApi
+          Properties:
+            Path: /auth/api/v1/change-password
+            Method: PATCH
+            PayloadFormatVersion: "2.0"
+
+  # 💳 Function 2: Payment API
+  AuthEmailFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      CodeUri: authFunc/
+      Handler: src/handlers/auth-emails.handleCustomMessage
+      Runtime: nodejs20.x
+      Timeout: 5
+      MemorySize: 128
+
+  AuthEmailFunctionInvokePermission:
+    Type: AWS::Lambda::Permission
+    Properties:
+      Action: lambda:InvokeFunction
+      FunctionName: !Ref AuthEmailFunction
+      Principal: cognito-idp.amazonaws.com
+      SourceAccount: !Ref AWS::AccountId
+
+  PaymentFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      CodeUri: paymentFunc/          # 📂 Points to paymentFunc folder
+      Handler: src/index.handler
+      Runtime: nodejs20.x
+      Timeout: 15
+      MemorySize: 256                # Slightly higher memory footprint for third-party operations
+      Events:
+        Checkout:
+          Type: HttpApi
+          Properties:
+            Path: /payments/checkout
+            Method: POST
+
+  # ✉️ Function 3: Notification Handler
+  NotificationFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      CodeUri: notificationFunc/     # 📂 Points to notificationFunc folder
+      Handler: src/index.handler
+      Runtime: nodejs20.x
+      Timeout: 10
+      MemorySize: 128
+
+  # 📋 Function 4: Logger Service
+  LoggerFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      CodeUri: loggerFunc/           # 📂 Points to loggerFunc folder
+      Handler: src/index.handler
+      Runtime: nodejs20.x
+      Timeout: 5
+      MemorySize: 128
+
+  AuditFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      CodeUri: auditFunc/
+      Handler: src/index.handler
+      Runtime: nodejs20.x
+      Timeout: 10
+      MemorySize: 128
+      Environment:
+        Variables:
+          CATEGORY_TABLE_NAME: !Ref CategoryTable
+          MONTH_TABLE_NAME: !Ref MonthTable
+          INCOME_TABLE_NAME: !Ref IncomeTable
+          EXPENSE_TABLE_NAME: !Ref ExpenseTable
+          DYNAMODB_ENDPOINT: ""
+          COGNITO_USER_POOL_ID: !Ref UserPool
+          COGNITO_CLIENT_ID: !Ref UserPoolClient
+      Policies:
+        - Statement:
+            - Effect: Allow
+              Action:
+                - dynamodb:PutItem
+                - dynamodb:GetItem
+                - dynamodb:Scan
+                - dynamodb:UpdateItem
+                - dynamodb:DeleteItem
+              Resource:
+                - !GetAtt CategoryTable.Arn
+                - !GetAtt MonthTable.Arn
+                - !GetAtt IncomeTable.Arn
+                - !GetAtt ExpenseTable.Arn
+      Events:
+        CreateCategory:
+          Type: HttpApi
+          Properties:
+            Path: /audits/api/v1/categories
+            Method: POST
+            Auth:
+              Authorizer: CognitoJwtAuthorizer
+        ListCategories:
+          Type: HttpApi
+          Properties:
+            Path: /audits/api/v1/categories
+            Method: GET
+            Auth:
+              Authorizer: CognitoJwtAuthorizer
+        GetCategory:
+          Type: HttpApi
+          Properties:
+            Path: /audits/api/v1/categories/{id}
+            Method: GET
+            Auth:
+              Authorizer: CognitoJwtAuthorizer
+        UpdateCategory:
+          Type: HttpApi
+          Properties:
+            Path: /audits/api/v1/categories/{id}
+            Method: PATCH
+            Auth:
+              Authorizer: CognitoJwtAuthorizer
+        DeleteCategory:
+          Type: HttpApi
+          Properties:
+            Path: /audits/api/v1/categories/{id}
+            Method: DELETE
+            Auth:
+              Authorizer: CognitoJwtAuthorizer
+        CreateMonth:
+          Type: HttpApi
+          Properties:
+            Path: /audits/api/v1/months
+            Method: POST
+            Auth:
+              Authorizer: CognitoJwtAuthorizer
+        ListMonths:
+          Type: HttpApi
+          Properties:
+            Path: /audits/api/v1/months
+            Method: GET
+            Auth:
+              Authorizer: CognitoJwtAuthorizer
+        GetMonth:
+          Type: HttpApi
+          Properties:
+            Path: /audits/api/v1/months/{id}
+            Method: GET
+            Auth:
+              Authorizer: CognitoJwtAuthorizer
+        UpdateMonth:
+          Type: HttpApi
+          Properties:
+            Path: /audits/api/v1/months/{id}
+            Method: PATCH
+            Auth:
+              Authorizer: CognitoJwtAuthorizer
+        DeleteMonth:
+          Type: HttpApi
+          Properties:
+            Path: /audits/api/v1/months/{id}
+            Method: DELETE
+            Auth:
+              Authorizer: CognitoJwtAuthorizer
+        CreateIncome:
+          Type: HttpApi
+          Properties:
+            Path: /audits/api/v1/months/{monthId}/add-income
+            Method: POST
+            Auth:
+              Authorizer: CognitoJwtAuthorizer
+        ListIncomes:
+          Type: HttpApi
+          Properties:
+            Path: /audits/api/v1/incomes
+            Method: GET
+            Auth:
+              Authorizer: CognitoJwtAuthorizer
+        GetIncome:
+          Type: HttpApi
+          Properties:
+            Path: /audits/api/v1/incomes/{id}
+            Method: GET
+            Auth:
+              Authorizer: CognitoJwtAuthorizer
+        UpdateIncome:
+          Type: HttpApi
+          Properties:
+            Path: /audits/api/v1/incomes/{id}
+            Method: PATCH
+            Auth:
+              Authorizer: CognitoJwtAuthorizer
+        DeleteIncome:
+          Type: HttpApi
+          Properties:
+            Path: /audits/api/v1/incomes/{id}
+            Method: DELETE
+            Auth:
+              Authorizer: CognitoJwtAuthorizer
+        CreateExpense:
+          Type: HttpApi
+          Properties:
+            Path: /audits/api/v1/months/{monthId}/add-expense
+            Method: POST
+            Auth:
+              Authorizer: CognitoJwtAuthorizer
+        ListExpenses:
+          Type: HttpApi
+          Properties:
+            Path: /audits/api/v1/expenses
+            Method: GET
+            Auth:
+              Authorizer: CognitoJwtAuthorizer
+        GetExpense:
+          Type: HttpApi
+          Properties:
+            Path: /audits/api/v1/expenses/{id}
+            Method: GET
+            Auth:
+              Authorizer: CognitoJwtAuthorizer
+        UpdateExpense:
+          Type: HttpApi
+          Properties:
+            Path: /audits/api/v1/expenses/{id}
+            Method: PATCH
+            Auth:
+              Authorizer: CognitoJwtAuthorizer
+        DeleteExpense:
+          Type: HttpApi
+          Properties:
+            Path: /audits/api/v1/expenses/{id}
+            Method: DELETE
+            Auth:
+              Authorizer: CognitoJwtAuthorizer
+
+# =========================================================================
+# OUTPUTS
+# =========================================================================
+Outputs:
+  ApiEndpoint:
+    Description: HTTP API Gateway baseline url endpoint
+    Value: !Sub 'https://${ServerlessHttpApi}.execute-api.${AWS::Region}.amazonaws.com'
+  UserPoolId:
+    Description: Cognito User Pool ID resource
+    Value: !Ref UserPool
+  UserPoolClientId:
+    Description: Cognito User Pool Client ID resource
+    Value: !Ref UserPoolClient

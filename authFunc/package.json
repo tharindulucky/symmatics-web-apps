@@ -1,0 +1,15 @@
+{
+  "name": "auth-func",
+  "version": "1.0.0",
+  "description": "Symmatics Core Authentication Microservice",
+  "main": "src/index.js",
+  "type": "module",
+  "scripts": {
+    "test": "echo \"Error: no test specified\" && exit 1"
+  },
+  "dependencies": {
+    "@aws-sdk/client-cognito-identity-provider": "^3.500.0"
+  },
+  "author": "",
+  "license": "ISC"
+}
